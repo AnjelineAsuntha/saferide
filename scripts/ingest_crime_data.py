@@ -2,44 +2,50 @@ import pandas as pd
 import sys
 import os
 
-sys.path.append(os.path.join(os.path.dirname(__file__), "..", "backend"))
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(os.path.join(BASE_DIR, "backend"))
+
 from database import SessionLocal, engine
 from models import CrimeRecord, Base
 
 Base.metadata.create_all(bind=engine)
 
-# Only incidents relevant to auto/cab passenger safety
-RELEVANT_CRIMES = {
-    "Robbery", "Kidnapping", "Assault", "Rape",
-    "Dowry Deaths", "Theft", "Murder"
-}
+PASSENGER_CRIME_COLUMNS = [
+    "murder",
+    "assault_on_women",
+    "sex_hrrsmt_pub_trnsprt_sys",
+    "kidnapping_for_ransom",
+    "other_kidnp_abduc",
+    "robbery",
+    "dacoity",
+]
 
 
 def ingest(path: str):
-    # Support both .xlsx and .csv
-    if path.endswith(".xlsx"):
-        df = pd.read_excel(path)
-    else:
-        df = pd.read_csv(path)
-
+    df = pd.read_csv(path, low_memory=False)
     print(f"Loaded {len(df)} rows")
-    print("Columns:", list(df.columns))
 
-    # Normalize column names (dataset uses Title_Case with underscores)
-    df.columns = [c.strip() for c in df.columns]
+    crime_cols = [c for c in PASSENGER_CRIME_COLUMNS if c in df.columns]
+    missing = set(PASSENGER_CRIME_COLUMNS) - set(crime_cols)
+    if missing:
+        print(f"Warning: columns not found: {missing}")
+    print(f"Using {len(crime_cols)} crime columns")
 
-    # Filter to relevant crime types
-    df["Crime_Type"] = df["Crime_Type"].astype(str).str.strip().str.title()
-    df = df[df["Crime_Type"].isin(RELEVANT_CRIMES)]
-    print(f"After crime-type filter: {len(df)} rows")
+    df["district_name"] = df["district_name"].astype(str).str.strip().str.title()
+    df["year"] = pd.to_numeric(df["year"], errors="coerce")
+    df = df.dropna(subset=["year"])
+    df["year"] = df["year"].astype(int)
 
-    # Clean
-    df["District"] = df["District"].astype(str).str.strip().str.title()
-    df["Cases_Reported"] = pd.to_numeric(df["Cases_Reported"], errors="coerce").fillna(0).astype(int)
+    for c in crime_cols:
+        df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
 
-    # Aggregate: total relevant incidents per district/year
-    agg = df.groupby(["District", "Year"], as_index=False)["Cases_Reported"].sum()
-    agg = agg.rename(columns={"District": "district_name", "Year": "year", "Cases_Reported": "incident_count"})
+    df["incident_count"] = df[crime_cols].sum(axis=1)
+
+    agg = (
+        df.groupby(["district_name", "year"], as_index=False)["incident_count"]
+        .sum()
+    )
+    agg["incident_count"] = agg["incident_count"].astype(int)
     print(f"Aggregated to {len(agg)} district-year rows")
 
     db = SessionLocal()
@@ -59,7 +65,7 @@ def ingest(path: str):
                 CrimeRecord(
                     district_name=row["district_name"],
                     year=int(row["year"]),
-                    hour=None,               # unknown hour → NULL
+                    hour=None,
                     incident_count=int(row["incident_count"]),
                 )
             )
@@ -70,4 +76,5 @@ def ingest(path: str):
 
 
 if __name__ == "__main__":
-    ingest("data/india_district_crime_2014_2023_30k.csv.xlsx")
+    data_path = os.path.join(BASE_DIR, "data", "districtwise-ipc-crimes-2017-onwards.csv")
+    ingest(data_path)

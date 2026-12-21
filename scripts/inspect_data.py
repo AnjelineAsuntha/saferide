@@ -1,11 +1,14 @@
 import pandas as pd
+import os
 
-df = pd.read_excel("data/india_district_crime_2014_2023_30k.csv.xlsx")
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+path = os.path.join(BASE_DIR, "data", "districtwise-ipc-crimes-2017-onwards.csv")
+df = pd.read_csv(path, low_memory=False)
+
 print("Shape:", df.shape)
 print("Columns:", list(df.columns))
-print("\nMissing values:\n", df.isnull().sum())
-print("\nDuplicates:", df.duplicated().sum())
-print("\nCrime types:\n", df["Crime_Type"].value_counts())
-print("\nStates:\n", df["State"].value_counts().head(10))
-print("\nDistricts:", df["District"].nunique())
-print("\nYear range:", df["Year"].min(), "-", df["Year"].max())
+print("\nMissing values total:", df.isnull().sum().sum())
+print("Duplicates:", df.duplicated().sum())
+print("\nDistricts:", df["district_name"].nunique())
+print("States:", df["state_name"].nunique())
+print("Year range:", df["year"].min(), "-", df["year"].max())
