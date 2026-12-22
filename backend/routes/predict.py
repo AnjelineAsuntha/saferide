@@ -16,13 +16,13 @@ def predict_risk_endpoint(req: TripRequest, db: Session = Depends(get_db)):
     eta = datetime.now() + timedelta(minutes=30)
 
     trip = TripLog(
-        user_id=req.user_id,
-        origin_lat=req.origin_lat,
-        origin_lng=req.origin_lng,
-        dest_lat=req.dest_lat,
-        dest_lng=req.dest_lng,
-        risk_score=label,
-        travel_time=eta,
+    user_id=req.user_id if req.user_id and req.user_id > 0 else None,
+    origin_lat=req.origin_lat,
+    origin_lng=req.origin_lng,
+    dest_lat=req.dest_lat,
+    dest_lng=req.dest_lng,
+    risk_score=label,
+    travel_time=eta,
     )
     db.add(trip)
     db.commit()
