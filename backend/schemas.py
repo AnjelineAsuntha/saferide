@@ -15,5 +15,8 @@ class TripRequest(BaseModel):
 class RiskResponse(BaseModel):
     risk_level: str
     reason: str
+    recommendation: str
+    district_avg_count: float
+    risk_percentile: float
     travel_time: Optional[str] = None
     trip_id: Optional[int] = None

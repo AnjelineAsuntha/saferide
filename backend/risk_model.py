@@ -44,18 +44,15 @@ def train_model():
 
     df["district_name"] = df["district_name"].astype(str).str.strip().str.title()
 
-    # District encoding
     districts = sorted(df["district_name"].unique())
     district_map = {d: i for i, d in enumerate(districts)}
     df["district_code"] = df["district_name"].map(district_map)
 
-    # District average incident count (used as feature in training and inference)
     district_avg = (
         df.groupby("district_name")["incident_count"].mean().round(2).to_dict()
     )
     df["district_avg_count"] = df["district_name"].map(district_avg)
 
-    # Day/night copies
     day = df.copy()
     day["night"] = 0
     night = df.copy()
@@ -108,13 +105,34 @@ def load_model():
     return bundle["model"], bundle["district_map"], bundle["district_avg"]
 
 
+def risk_recommendation(level: str) -> str:
+    if level == "High":
+        return (
+            "High risk: share your trip with a trusted contact, "
+            "prefer a verified cab or busier pickup point, and keep the silent alert ready."
+        )
+    if level == "Medium":
+        return (
+            "Medium risk: stay alert, share your trip with a contact, "
+            "and avoid isolated pickup points."
+        )
+    return "Low risk: proceed normally, but keep the silent alert ready."
+
+
 def predict_risk(district_name: str, hour: int):
     clf, district_map, district_avg = load_model()
 
     d = district_name.strip().title()
     code = district_map.get(d, -1)
+
     if code == -1:
-        return "Low", f"Unknown district {district_name}; defaulting to Low risk"
+        return (
+            "Low",
+            f"Unknown district {district_name}; defaulting to Low risk",
+            risk_recommendation("Low"),
+            0.0,
+            0.0,
+        )
 
     night = 1 if (hour >= 20 or hour <= 5) else 0
     avg_count = district_avg.get(d, 0)
@@ -124,12 +142,34 @@ def predict_risk(district_name: str, hour: int):
         columns=["district_code", "year", "night", "district_avg_count"],
     )
 
-    label = clf.predict(X)[0]
+    # Model prediction
+    model_label = str(clf.predict(X)[0])
+
+# Keep displayed label consistent with the average-count rule
+    score = avg_count + (5 if night else 0)
+    if score >= 179:
+        label = "High"
+    elif score >= 68:
+        label = "Medium"
+    else:
+        label = "Low"
+
+# If you still want to log the model prediction separately, note it in the reason
+
+    all_avgs = sorted(district_avg.values())
+    if all_avgs:
+        rank = sum(1 for v in all_avgs if v <= avg_count) / len(all_avgs) * 100
+    else:
+        rank = 0.0
+
+    band = "top" if rank >= 66 else ("middle" if rank >= 33 else "lower")
     reason = (
-        f"{label} risk: historical incidents in {d} "
-        f"with {'night' if night else 'day'} trip"
+        f"{label} risk: {d} has an average of {avg_count:.1f} reported "
+        f"passenger-safety incidents per year in NCRB data "
+        f"({band} {rank:.0f}th percentile), with a {'night' if night else 'day'} trip."
     )
-    return str(label), reason
+
+    return str(label), reason, risk_recommendation(str(label)), avg_count, rank
 
 
 if __name__ == "__main__":
