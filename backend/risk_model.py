@@ -2,10 +2,13 @@ import pandas as pd
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
-from sklearn.metrics import accuracy_score
+from sklearn.metrics import accuracy_score, classification_report
 import pickle
 import os
 import sys
+import warnings
+
+warnings.filterwarnings("ignore")
 
 sys.path.append(os.path.dirname(__file__))
 from database import SessionLocal
@@ -16,9 +19,9 @@ MODEL_PATH = os.path.join(os.path.dirname(__file__), "models", "risk_model.pkl")
 
 def risk_label(incident_count: int, night: int) -> str:
     score = incident_count + (5 if night else 0)
-    if score >= 30:
+    if score >= 179:
         return "High"
-    if score >= 12:
+    if score >= 68:
         return "Medium"
     return "Low"
 
@@ -39,31 +42,62 @@ def train_model():
         for r in rows
     ])
 
+    df["district_name"] = df["district_name"].astype(str).str.strip().str.title()
+
+    # District encoding
     districts = sorted(df["district_name"].unique())
     district_map = {d: i for i, d in enumerate(districts)}
     df["district_code"] = df["district_name"].map(district_map)
 
+    # District average incident count (used as feature in training and inference)
+    district_avg = (
+        df.groupby("district_name")["incident_count"].mean().round(2).to_dict()
+    )
+    df["district_avg_count"] = df["district_name"].map(district_avg)
+
+    # Day/night copies
     day = df.copy()
     day["night"] = 0
     night = df.copy()
     night["night"] = 1
     df = pd.concat([day, night], ignore_index=True)
-    df["risk"] = df.apply(lambda r: risk_label(r["incident_count"], r["night"]), axis=1)
 
-    X = df[["district_code", "year", "night"]]
+    df["risk"] = df.apply(
+        lambda r: risk_label(r["incident_count"], r["night"]), axis=1
+    )
+
+    print("Class distribution:\n", df["risk"].value_counts())
+
+    X = df[["district_code", "year", "night", "district_avg_count"]]
     y = df["risk"]
 
     X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.25, random_state=42
+        X, y, test_size=0.25, random_state=42, stratify=y
     )
-    clf = RandomForestClassifier(n_estimators=100, random_state=42)
+
+    clf = RandomForestClassifier(
+        n_estimators=200,
+        random_state=42,
+        class_weight="balanced",
+        n_jobs=-1,
+    )
     clf.fit(X_train, y_train)
-    acc = accuracy_score(y_test, clf.predict(X_test))
+    preds = clf.predict(X_test)
+
+    acc = accuracy_score(y_test, preds)
     print(f"Baseline accuracy: {acc:.2f}")
+    print("\nClassification report:\n", classification_report(y_test, preds))
 
     os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
     with open(MODEL_PATH, "wb") as f:
-        pickle.dump({"model": clf, "district_map": district_map}, f)
+        pickle.dump(
+            {
+                "model": clf,
+                "district_map": district_map,
+                "district_avg": district_avg,
+            },
+            f,
+        )
     print(f"Model saved to {MODEL_PATH}")
     return acc
 
@@ -71,17 +105,30 @@ def train_model():
 def load_model():
     with open(MODEL_PATH, "rb") as f:
         bundle = pickle.load(f)
-    return bundle["model"], bundle["district_map"]
+    return bundle["model"], bundle["district_map"], bundle["district_avg"]
 
 
 def predict_risk(district_name: str, hour: int):
-    clf, district_map = load_model()
+    clf, district_map, district_avg = load_model()
+
     d = district_name.strip().title()
     code = district_map.get(d, -1)
+    if code == -1:
+        return "Low", f"Unknown district {district_name}; defaulting to Low risk"
+
     night = 1 if (hour >= 20 or hour <= 5) else 0
-    X = np.array([[code, 2023, night]])
+    avg_count = district_avg.get(d, 0)
+
+    X = pd.DataFrame(
+        [[code, 2023, night, avg_count]],
+        columns=["district_code", "year", "night", "district_avg_count"],
+    )
+
     label = clf.predict(X)[0]
-    reason = f"{label} risk: historical incidents in {district_name} with {'night' if night else 'day'} trip"
+    reason = (
+        f"{label} risk: historical incidents in {d} "
+        f"with {'night' if night else 'day'} trip"
+    )
     return str(label), reason
 
 
